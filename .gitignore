@@ -1,0 +1,3 @@
+# build output (exe files are attached to GitHub Releases instead of committed)
+dist/
+obj/
