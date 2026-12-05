@@ -1,8 +1,8 @@
 # RAM Monitor
 
-Windows 11 작업 표시줄에 **RAM 사용량만** 작게 띄워 주는 초경량 프로그램입니다.
+**한국어** | [English](README.en.md)
 
-A lightweight Windows 11 taskbar RAM monitor that shows only your memory usage (e.g. `RAM 48%`) next to the system tray. It uses about 2–5 MB of memory and needs no admin rights or extra runtime. The menus and settings are in Korean.
+Windows 11 작업 표시줄에 **RAM 사용량만** 작게 띄워 주는 초경량 프로그램입니다.
 
 <p align="center">
   <img src="docs/taskbar.png" alt="작업 표시줄 알림 영역 왼쪽에 RAM 48%가 표시된 모습">
