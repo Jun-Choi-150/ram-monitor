@@ -13,7 +13,7 @@ namespace RamMonitor
     static class Shared
     {
         public const string AppName = "RAM Monitor";
-        public const string Version = "1.4.0";
+        public const string Version = "1.5.0";
         public const string ExeName = "RamMonitor.exe";
         public const string MainWindowClass = "RamMonitor_Main";
         public const string StartupArg = "/startup";   // 부팅 시 실행: 설정 창 없이 표시만
@@ -25,6 +25,38 @@ namespace RamMonitor
         public static string InstallDir
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\RamMonitor"); }
+        }
+    }
+
+    // 화면 언어: 자동(Windows 표시 언어가 한국어면 한국어, 그 밖에는 영어) / 한국어 / English
+    static class Lang
+    {
+        public const int Auto = 0, Korean = 1, English = 2;
+        public static bool Ko = true;
+
+        public static void Set(int mode) { Ko = mode == Korean ? true : mode == English ? false : SystemIsKorean(); }
+
+        public static bool SystemIsKorean()
+        {
+            try { return (N.GetUserDefaultUILanguage() & 0x3FF) == 0x12; }   // LANG_KOREAN
+            catch { return false; }
+        }
+
+        public static string T(string ko, string en) { return Ko ? ko : en; }
+
+        // 앱에서 고른 언어 (설치·제거 프로그램도 같은 언어로 보이도록)
+        public static int Saved()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\RamMonitor"))
+                {
+                    object v = k == null ? null : k.GetValue("Language");
+                    if (v is int && (int)v >= Auto && (int)v <= English) return (int)v;
+                }
+            }
+            catch { }
+            return Auto;
         }
     }
 
@@ -312,6 +344,7 @@ namespace RamMonitor
         [DllImport(K, CharSet = W)] public static extern IntPtr GetCurrentProcess();
         [DllImport(K, CharSet = W)] public static extern bool SetProcessWorkingSetSize(IntPtr p, IntPtr min, IntPtr max);
         [DllImport(K)] public static extern uint GetCurrentProcessId();
+        [DllImport(K)] public static extern ushort GetUserDefaultUILanguage();
         [DllImport(K)] public static extern bool K32EnumProcesses([Out] uint[] pids, uint cb, out uint needed);
         [DllImport(K)] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
         [DllImport(K)] public static extern bool CloseHandle(IntPtr h);

@@ -11,11 +11,11 @@ using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("RAM Monitor 설치")]
-[assembly: AssemblyDescription("RAM Monitor 설치 프로그램")]
+[assembly: AssemblyTitle("RAM Monitor Setup")]
+[assembly: AssemblyDescription("RAM Monitor Setup")]
 [assembly: AssemblyProduct("RAM Monitor")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
 
 namespace RamMonitor
 {
@@ -29,6 +29,7 @@ namespace RamMonitor
         static bool optStartup = true, optRun = true;
         static IntPtr bigIcon, smallIcon;
 
+        static string SetupTitle { get { return Shared.AppName + Lang.T(" 설치", " Setup"); } }
         static string AppExe { get { return Path.Combine(Shared.InstallDir, Shared.ExeName); } }
         static string Uninstaller { get { return Path.Combine(Shared.InstallDir, "uninstall.exe"); } }
         static string ShortcutPath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Shared.AppName + ".lnk"); } }
@@ -38,6 +39,7 @@ namespace RamMonitor
         static int Main(string[] args)
         {
             bool silent = false, uninstall = false;
+            Lang.Set(Lang.Saved());   // 앱에서 고른 언어, 없으면 Windows 표시 언어
             // 업데이트 설치라면 지금의 '시작 시 자동 실행' 상태를 그대로 유지
             using (RegistryKey k = Registry.CurrentUser.OpenSubKey(UninstallKey))
             {
@@ -58,7 +60,7 @@ namespace RamMonitor
             }
             catch (Exception ex)
             {
-                if (!silent) N.MessageBox(IntPtr.Zero, "오류가 발생했습니다.\n\n" + ex.Message, Shared.AppName, 0x10 /*MB_ICONERROR*/);
+                if (!silent) N.MessageBox(IntPtr.Zero, Lang.T("오류가 발생했습니다.\n\n", "An error occurred.\n\n") + ex.Message, Shared.AppName, 0x10 /*MB_ICONERROR*/);
                 return 2;
             }
         }
@@ -68,18 +70,19 @@ namespace RamMonitor
         {
             if (!silent)
             {
-                var t = new DlgTemplate(Shared.AppName + " 설치",
+                var t = new DlgTemplate(SetupTitle,
                     0x80C808C0 /*WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_SETFONT|DS_CENTER*/, 0x00040000 /*WS_EX_APPWINDOW*/,
                     250, 132, "Segoe UI", 9);
-                t.Add(0x82, "작업 표시줄 알림 영역 왼쪽에 현재 RAM 사용량을 표시하는 초경량 프로그램입니다. 관리자 권한 없이 현재 사용자 계정에 설치됩니다.",
+                t.Add(0x82, Lang.T("작업 표시줄 알림 영역 왼쪽에 현재 RAM 사용량을 표시하는 초경량 프로그램입니다. 관리자 권한 없이 현재 사용자 계정에 설치됩니다.",
+                                   "A lightweight app that shows your current RAM usage on the taskbar, just left of the system tray. It installs for the current user only, without admin rights."),
                       -1, 0, 0, 10, 10, 230, 26);
-                t.Add(0x82, "설치 위치", -1, 0, 0, 10, 42, 230, 9);
+                t.Add(0x82, Lang.T("설치 위치", "Install location"), -1, 0, 0, 10, 42, 230, 9);
                 t.Add(0x81, Shared.InstallDir, -1, 0x0880 /*ES_READONLY|ES_AUTOHSCROLL*/, 0x200 /*WS_EX_CLIENTEDGE*/, 10, 53, 230, 13);
-                t.Add(0x80, "Windows 시작 시 자동 실행", IDC_STARTUP, 0x00010003, 0, 10, 74, 230, 11);
-                t.Add(0x80, "설치 후 바로 실행", IDC_RUN, 0x00010003, 0, 10, 88, 230, 11);
+                t.Add(0x80, Lang.T("Windows 시작 시 자동 실행", "Start with Windows"), IDC_STARTUP, 0x00010003, 0, 10, 74, 230, 11);
+                t.Add(0x80, Lang.T("설치 후 바로 실행", "Run after installing"), IDC_RUN, 0x00010003, 0, 10, 88, 230, 11);
                 t.Add(0x82, "", -1, 0x10 /*SS_ETCHEDHORZ*/, 0, 10, 104, 230, 1);
-                t.Add(0x80, "설치", IDOK, 0x00010001 /*BS_DEFPUSHBUTTON|WS_TABSTOP*/, 0, 136, 111, 50, 15);
-                t.Add(0x80, "취소", IDCANCEL, 0x00010000, 0, 190, 111, 50, 15);
+                t.Add(0x80, Lang.T("설치", "Install"), IDOK, 0x00010001 /*BS_DEFPUSHBUTTON|WS_TABSTOP*/, 0, 136, 111, 50, 15);
+                t.Add(0x80, Lang.T("취소", "Cancel"), IDCANCEL, 0x00010000, 0, 190, 111, 50, 15);
                 if (t.ShowModal(N.GetModuleHandle(null), dlgProc) != IDOK) return 1;
             }
 
@@ -91,16 +94,18 @@ namespace RamMonitor
             if (!string.Equals(SelfPath, Path.GetFullPath(Uninstaller), StringComparison.OrdinalIgnoreCase))
                 File.Copy(SelfPath, Uninstaller, true);
 
-            CreateShortcut(ShortcutPath, AppExe, "작업 표시줄에 RAM 사용량 표시");
+            CreateShortcut(ShortcutPath, AppExe, Lang.T("작업 표시줄에 RAM 사용량 표시", "Shows RAM usage on the taskbar"));
             RegisterUninstall();
             Startup.Set(optStartup, AppExe);
 
             if (!silent)
             {
                 string msg = optRun
-                    ? "설치가 완료되었습니다.\n\n확인을 누르면 실행되고 작업 표시줄 오른쪽(알림 영역 왼쪽)에 RAM 사용량이 표시됩니다.\n표시된 글자를 마우스 오른쪽 버튼으로 클릭하면 설정/종료 메뉴가 나옵니다."
-                    : "설치가 완료되었습니다.\n\n시작 메뉴의 'RAM Monitor'로 실행할 수 있습니다.";
-                N.MessageBox(IntPtr.Zero, msg, Shared.AppName + " 설치", 0x40 /*MB_ICONINFORMATION*/);
+                    ? Lang.T("설치가 완료되었습니다.\n\n확인을 누르면 실행되고 작업 표시줄 오른쪽(알림 영역 왼쪽)에 RAM 사용량이 표시됩니다.\n표시된 글자를 마우스 오른쪽 버튼으로 클릭하면 설정/종료 메뉴가 나옵니다.",
+                             "Setup is complete.\n\nClick OK to start it. Your RAM usage will appear on the right side of the taskbar, just left of the system tray.\nRight-click the text for Settings and Exit.")
+                    : Lang.T("설치가 완료되었습니다.\n\n시작 메뉴의 'RAM Monitor'로 실행할 수 있습니다.",
+                             "Setup is complete.\n\nYou can start it from 'RAM Monitor' in the Start menu.");
+                N.MessageBox(IntPtr.Zero, msg, SetupTitle, 0x40 /*MB_ICONINFORMATION*/);
             }
             if (optRun)
             {
@@ -210,8 +215,10 @@ namespace RamMonitor
         // ---------- 제거 ----------
         static int Uninstall(bool silent)
         {
-            if (!silent && N.MessageBox(IntPtr.Zero, "RAM Monitor를 제거할까요?\n저장된 설정과 시작 프로그램 등록도 함께 삭제됩니다.",
-                    Shared.AppName + " 제거", 0x4 | 0x20 /*MB_YESNO | MB_ICONQUESTION*/) != 6 /*IDYES*/)
+            string title = Shared.AppName + Lang.T(" 제거", " Uninstall");
+            if (!silent && N.MessageBox(IntPtr.Zero, Lang.T("RAM Monitor를 제거할까요?\n저장된 설정과 시작 프로그램 등록도 함께 삭제됩니다.",
+                    "Uninstall RAM Monitor?\nYour saved settings and the startup entry will also be removed."),
+                    title, 0x4 | 0x20 /*MB_YESNO | MB_ICONQUESTION*/) != 6 /*IDYES*/)
                 return 1;
 
             CloseRunningApp();
@@ -222,7 +229,7 @@ namespace RamMonitor
             TryDeleteFile(AppExe);
             RemoveInstallDir();
 
-            if (!silent) N.MessageBox(IntPtr.Zero, "RAM Monitor가 제거되었습니다.", Shared.AppName + " 제거", 0x40);
+            if (!silent) N.MessageBox(IntPtr.Zero, Lang.T("RAM Monitor가 제거되었습니다.", "RAM Monitor has been uninstalled."), title, 0x40);
             return 0;
         }
 

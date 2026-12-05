@@ -7,6 +7,7 @@
 // - 탐색기가 다시 시작되면(TaskbarCreated) 자동으로 다시 붙는다.
 // - 표시할 모니터: 주 모니터 / 모든 모니터 / 고른 모니터. 보조 모니터는 Shell_SecondaryTrayWnd 에 붙이고, 시계 바로 왼쪽에 둔다.
 // - 메모리 정리(우클릭 메뉴 / 위험 기준을 넘으면 자동, 30분에 한 번까지): 내 계정 프로그램의 작업 집합을 비운다. 관리자 권한은 쓰지 않는다.
+// - 화면 언어: 자동(Windows 표시 언어) / 한국어 / English. 설정 창에서 바꾸면 창을 새 언어로 다시 만든다.
 // - 설정은 HKCU\Software\RamMonitor 에 저장한다.
 using System;
 using System.Collections.Generic;
@@ -16,10 +17,10 @@ using System.Threading;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("RAM Monitor")]
-[assembly: System.Reflection.AssemblyDescription("작업 표시줄 RAM 사용량 표시")]
+[assembly: System.Reflection.AssemblyDescription("Shows RAM usage on the taskbar")]
 [assembly: System.Reflection.AssemblyProduct("RAM Monitor")]
-[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.5.0.0")]
 
 namespace RamMonitor
 {
@@ -99,6 +100,7 @@ namespace RamMonitor
         public bool AlertOnly;                      // 기준을 넘었을 때만 표시 (평소에는 숨김)
         public bool CleanMenu = true;               // 우클릭 메뉴에 '메모리 정리' 넣기
         public bool AutoClean;                      // 위험 기준을 넘으면 자동으로 메모리 정리 (30분에 한 번까지)
+        public int Language = Lang.Auto;            // 화면 언어: 0 자동(Windows 표시 언어), 1 한국어, 2 English
 
         public Settings Clone() { return (Settings)MemberwiseClone(); }
 
@@ -135,6 +137,7 @@ namespace RamMonitor
                     s.AlertOnly = Int(k, "AlertOnly", 0) != 0;
                     s.CleanMenu = Int(k, "CleanMenu", 1) != 0;
                     s.AutoClean = Int(k, "AutoClean", 0) != 0;
+                    s.Language = Clamp(Int(k, "Language", Lang.Auto), Lang.Auto, Lang.English);
                 }
             }
             catch { }
@@ -167,6 +170,7 @@ namespace RamMonitor
                     Dw(k, "AlertOnly", AlertOnly ? 1 : 0);
                     Dw(k, "CleanMenu", CleanMenu ? 1 : 0);
                     Dw(k, "AutoClean", AutoClean ? 1 : 0);
+                    Dw(k, "Language", Language);
                     k.DeleteValue("AutoColor", false);
                 }
             }
@@ -222,9 +226,10 @@ namespace RamMonitor
 
         // 메모리 정리: 숫자 자리에 잠깐 보여 줄 문구("정리 중", "1.2GB 확보")와 자동 정리 상태
         const int AutoCleanAfterMs = 10 * 1000, AutoCleanGapMs = 30 * 60 * 1000, FlashMs = 3000;
-        static string flashText, cleanInfo;
-        static int flashUntil, lastCleanAt, overSince, cleanSerial;
-        static bool cleanedOnce, overDanger;
+        const uint WM_APP_RELANG = 0x8010;          // 설정 창에서 언어를 바꾸면 새 언어로 창을 다시 만든다 (내부용)
+        static string flashText, lastCleanTime;     // 마지막 정리 결과는 값으로 두고 툴팁을 만들 때 그 언어로 쓴다
+        static int flashUntil, lastCleanAt, overSince, cleanSerial, lastFreedMb;
+        static bool cleanedOnce, overDanger, lastCleanAuto;
 
         [STAThread]
         static int Main(string[] args)
@@ -262,6 +267,7 @@ namespace RamMonitor
 
             ReadTheme();
             Saved = Settings.Load();
+            Lang.Set(Saved.Language);
             Cur = Saved.Clone();
             msgTaskbarCreated = N.RegisterWindowMessage("TaskbarCreated");
 
@@ -316,6 +322,14 @@ namespace RamMonitor
                     return IntPtr.Zero;
                 case Shared.WM_APP_CLEANED:
                     OnCleaned((int)(long)w, l != IntPtr.Zero);
+                    return IntPtr.Zero;
+                case WM_APP_RELANG:
+                    if (settingsDlg != IntPtr.Zero && N.IsWindow(settingsDlg))
+                    {
+                        IntPtr d = SettingsDialog.Rebuild(settingsDlg);
+                        if (d != IntPtr.Zero) settingsDlg = d;
+                        Preview();
+                    }
                     return IntPtr.Zero;
                 case Shared.WM_APP_EXIT:
                 case 0x0010: // WM_CLOSE
@@ -414,9 +428,12 @@ namespace RamMonitor
             {
                 lastTipKey = tipKey;
                 lastTipSerial = cleanSerial;
-                string level = realStage == 2 ? " · 위험" : realStage == 1 ? " · 주의" : "";
-                tipText = string.Format("메모리 {0:0.0} GB / {1:0.0} GB 사용 중 ({2}%){3}", usedTenth / 10.0, total / 1073741824.0, pct, level);
-                if (cleanInfo != null) tipText += "\n" + cleanInfo;
+                string level = realStage == 2 ? Lang.T(" · 위험", " · danger") : realStage == 1 ? Lang.T(" · 주의", " · warning") : "";
+                tipText = string.Format(Lang.T("메모리 {0:0.0} GB / {1:0.0} GB 사용 중 ({2}%){3}", "Memory: {0:0.0} GB of {1:0.0} GB in use ({2}%){3}"),
+                    usedTenth / 10.0, total / 1073741824.0, pct, level);
+                if (lastCleanTime != null)
+                    tipText += "\n" + Lang.T("마지막 메모리 정리: ", "Last cleanup: ") + lastCleanTime + " · " + Freed(lastFreedMb)
+                        + (lastCleanAuto ? Lang.T(" (자동)", " (auto)") : "");
             }
 
             // 표시할 작업 표시줄(모니터)마다 표시 창을 맞추고 그린다
@@ -880,12 +897,12 @@ namespace RamMonitor
             IntPtr menu = N.CreatePopupMenu();
             if (Saved.CleanMenu)
             {
-                N.AppendMenu(menu, MemClean.Running ? 0x0001u /*MF_GRAYED*/ : 0u, (IntPtr)3, "메모리 정리(&M)");
+                N.AppendMenu(menu, MemClean.Running ? 0x0001u /*MF_GRAYED*/ : 0u, (IntPtr)3, Lang.T("메모리 정리(&M)", "&Free up memory"));
                 N.AppendMenu(menu, 0x0800 /*MF_SEPARATOR*/, IntPtr.Zero, null);
             }
-            N.AppendMenu(menu, 0, (IntPtr)1, "설정(&S)...");
+            N.AppendMenu(menu, 0, (IntPtr)1, Lang.T("설정(&S)...", "&Settings..."));
             N.AppendMenu(menu, 0x0800 /*MF_SEPARATOR*/, IntPtr.Zero, null);
-            N.AppendMenu(menu, 0, (IntPtr)2, "종료(&X)");
+            N.AppendMenu(menu, 0, (IntPtr)2, Lang.T("종료(&X)", "E&xit"));
             N.POINT pt;
             N.GetCursorPos(out pt);
             uint flags = 0x0100 /*TPM_RETURNCMD*/ | 0x0002 /*TPM_RIGHTBUTTON*/ | 0x0008 /*TPM_RIGHTALIGN*/;
@@ -910,17 +927,26 @@ namespace RamMonitor
             if (!MemClean.Start(MainWnd, auto)) return;
             lastCleanAt = Environment.TickCount;
             cleanedOnce = true;
-            ShowFlash(auto ? "자동 정리 중" : "정리 중", 30000);
+            ShowFlash(auto ? Lang.T("자동 정리 중", "Auto cleaning…") : Lang.T("정리 중", "Cleaning…"), 30000);
         }
 
         static void OnCleaned(int freedMb, bool auto)
         {
-            string amount = freedMb >= 1000 ? (freedMb / 1024.0).ToString("0.0") + "GB" : freedMb + "MB";
-            ShowFlash(freedMb > 0 ? amount + " 확보" : "정리 완료", FlashMs);
-            cleanInfo = "마지막 메모리 정리: " + DateTime.Now.ToString("HH:mm") + " · " + amount + " 확보" + (auto ? " (자동)" : "");
+            ShowFlash(freedMb > 0 ? Freed(freedMb) : Lang.T("정리 완료", "Done"), FlashMs);
+            lastFreedMb = freedMb;
+            lastCleanAuto = auto;
+            lastCleanTime = DateTime.Now.ToString("HH:mm");
             cleanSerial++;
             SafeTick();
             ScheduleTrim(FlashMs + 1000);   // 이 프로그램 자신은 문구가 사라진 뒤에 정리
+        }
+
+        // "1.9GB 확보" / "1.9 GB freed"
+        static string Freed(int mb)
+        {
+            string sp = Lang.Ko ? "" : " ";
+            string amount = mb >= 1000 ? (mb / 1024.0).ToString("0.0") + sp + "GB" : mb + sp + "MB";
+            return Lang.T(amount + " 확보", amount + " freed");
         }
 
         static void ShowFlash(string text, int ms)
@@ -962,6 +988,19 @@ namespace RamMonitor
         {
             dirty = true;
             SafeTick();
+        }
+
+        // 언어가 바뀌면 툴팁을 새 언어로 다시 만든다
+        public static void OnLanguageChanged()
+        {
+            tipText = null;
+            Preview();
+        }
+
+        // 설정 창을 새 언어로 다시 만든다. 콤보 상자 알림을 처리하는 도중에 창을 지우지 않도록 메시지로 미룬다
+        public static void RequestRelang()
+        {
+            N.PostMessage(MainWnd, WM_APP_RELANG, IntPtr.Zero, IntPtr.Zero);
         }
 
         // 고른 단계의 색을 2.5초 동안 실제 작업 표시줄에 보여 준다
@@ -1064,11 +1103,12 @@ namespace RamMonitor
             bool sideBySide = true;
             for (int i = 1; i < n; i++) if (mons[i].Rect.Left < mons[i - 1].Rect.Right) sideBySide = false;
             string name;
-            if (sideBySide && n == 2) name = k == 0 ? "왼쪽 모니터" : "오른쪽 모니터";
-            else if (sideBySide && n == 3) name = k == 0 ? "왼쪽 모니터" : k == 1 ? "가운데 모니터" : "오른쪽 모니터";
-            else name = n == 1 ? "모니터 1" : "모니터 " + (k + 1) + " (왼쪽부터)";
+            string left = Lang.T("왼쪽 모니터", "Left monitor"), right = Lang.T("오른쪽 모니터", "Right monitor");
+            if (sideBySide && n == 2) name = k == 0 ? left : right;
+            else if (sideBySide && n == 3) name = k == 0 ? left : k == 1 ? Lang.T("가운데 모니터", "Middle monitor") : right;
+            else name = n == 1 ? Lang.T("모니터 1", "Monitor 1") : Lang.T("모니터 ", "Monitor ") + (k + 1) + Lang.T(" (왼쪽부터)", " (from left)");
             N.RECT r = mons[k].Rect;
-            return name + " · " + (r.Right - r.Left) + "×" + (r.Bottom - r.Top) + (mons[k].Primary ? " · 주 모니터" : "");
+            return name + " · " + (r.Right - r.Left) + "×" + (r.Bottom - r.Top) + (mons[k].Primary ? Lang.T(" · 주 모니터", " · main") : "");
         }
     }
 
@@ -1195,29 +1235,43 @@ namespace RamMonitor
                   IDC_PRESET = 130,          // 130, 131, 132
                   IDC_HINT1 = 140, IDC_HINT2 = 141, IDC_HINT3 = 142,
                   IDC_LABEL = 150, IDC_POS = 151, IDC_OFFX = 152, IDC_OFFXSPIN = 153, IDC_OFFY = 154, IDC_OFFYSPIN = 155,
-                  IDC_ALERTONLY = 156, IDC_CLEANMENU = 157, IDC_AUTOCLEAN = 158, IDC_MONITOR = 159;
+                  IDC_ALERTONLY = 156, IDC_CLEANMENU = 157, IDC_AUTOCLEAN = 158, IDC_MONITOR = 159, IDC_LANG = 160;
         const uint CB_RESETCONTENT = 0x014B;
         const uint CB_ADDSTRING = 0x0143, CB_GETCURSEL = 0x0147, CB_GETLBTEXT = 0x0148, CB_GETLBTEXTLEN = 0x0149,
                    CB_SETCURSEL = 0x014E, CB_FINDSTRINGEXACT = 0x0158, BM_GETIMAGE = 0x00F6, BM_SETIMAGE = 0x00F7,
                    UDM_SETRANGE32 = 0x046F, UDM_SETPOS32 = 0x0471, EM_LIMITTEXT = 0x00C5;
 
-        static readonly string[] PresetNames = { "심플", "또렷하게", "강조색" };
-        static readonly string[] PresetTips =
+        // 목록 문구 (한국어 / English). 순서가 설정값이므로 두 언어의 순서는 같아야 한다
+        static readonly string[] PresetKo = { "심플", "또렷하게", "강조색" }, PresetEn = { "Simple", "Crisp", "Accent" };
+        static readonly string[] PresetTipKo =
         {
             "작업 표시줄 시계와 같은 글꼴과 색 · 90% 이상이면 연한 빨강",
             "조금 크고 굵은 글씨 · 80% 이상 주황, 90% 이상 연한 빨강",
             "Windows 강조색 글씨 · 80% 이상 주황, 90% 이상 연한 빨강"
         };
-        static readonly string[] PosItems = { "오른쪽 (알림 옆)", "왼쪽 끝" };
-        static readonly string[] LevelItems = { "단일 색 (변화 없음)", "2단계 · 위험만", "3단계 · 주의 + 위험" };
-        static readonly string[] BaseItems = { "자동 (검정/흰색)", "Windows 강조색", "직접 선택" };
-        static readonly string[] PctItems = { "70%", "75%", "80% · 높음", "85%", "90% · 과다", "95%" };
+        static readonly string[] PresetTipEn =
+        {
+            "Same font and color as the taskbar clock · light red at 90%+",
+            "Slightly larger, bolder text · orange at 80%+, light red at 90%+",
+            "Text in your Windows accent color · orange at 80%+, light red at 90%+"
+        };
+        static readonly string[] PosKo = { "오른쪽 (알림 옆)", "왼쪽 끝" }, PosEn = { "Right (next to tray)", "Far left" };
+        static readonly string[] LevelKo = { "단일 색 (변화 없음)", "2단계 · 위험만", "3단계 · 주의 + 위험" },
+                                 LevelEn = { "Single color (no change)", "2 levels · danger only", "3 levels · warning + danger" };
+        static readonly string[] BaseKo = { "자동 (검정/흰색)", "Windows 강조색", "직접 선택" },
+                                 BaseEn = { "Auto (black/white)", "Windows accent color", "Custom" };
+        static readonly string[] PctKo = { "70%", "75%", "80% · 높음", "85%", "90% · 과다", "95%" },
+                                 PctEn = { "70%", "75%", "80% · high", "85%", "90% · very high", "95%" };
+
+        static string[] L(string[] ko, string[] en) { return Lang.Ko ? ko : en; }
+        static string[] PctItems { get { return L(PctKo, PctEn); } }
 
         static readonly N.WndProc proc = DlgProc;
         static readonly N.EnumFontProc fontProc = OnFont;
         static Dictionary<string, bool> fontSet;
         static IntPtr bigIcon, smallIcon;
-        static bool loading;
+        static bool loading, rebuilding;
+        static int pendingStartup = -1;   // 언어를 바꿔 창을 다시 만들 때 '시작 시 자동 실행' 체크 상태를 넘겨받는다 (-1: 레지스트리에서 읽음)
         // 색 선택 창의 '사용자 지정 색' 기본값 (COLORREF)
         static readonly int[] customColors =
         {
@@ -1234,71 +1288,98 @@ namespace RamMonitor
             const uint Push = 0x00010000;        // BS_PUSHBUTTON | WS_TABSTOP
             const uint Chip = 0x00010080;        // BS_PUSHBUTTON | BS_BITMAP | WS_TABSTOP (색 견본 버튼)
             const uint Line = 0x10;              // SS_ETCHEDHORZ
+            const uint Right = 0x2;              // SS_RIGHT
             const uint NumEdit = 0x00012080;     // ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
             const uint TextEdit = 0x00010080;    // ES_AUTOHSCROLL | WS_TABSTOP
             const uint Spin = 0xB6;              // UDS_SETBUDDYINT | ALIGNRIGHT | AUTOBUDDY | ARROWKEYS | NOTHOUSANDS
             const uint Edge = 0x200;             // WS_EX_CLIENTEDGE
-            var t = new DlgTemplate(Shared.AppName + " 설정",
+            var t = new DlgTemplate(Shared.AppName + Lang.T(" 설정", " Settings"),
                 0x80C808C0 /*WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_SETFONT|DS_CENTER*/, 0x00040000 /*WS_EX_APPWINDOW*/,
                 270, 346, "Segoe UI", 9);
 
-            t.Add(0x82, "추천 스타일 (누르면 바로 적용)", -1, 0, 0, 10, 9, 250, 9);
-            for (int i = 0; i < 3; i++) t.Add(0x80, PresetNames[i], IDC_PRESET + i, Push, 0, (short)(10 + i * 85), 20, 80, 16);
+            // 추천 스타일 · 언어 (언어 목록은 탭 순서상 추천 스타일 다음)
+            t.Add(0x82, Lang.T("추천 스타일 (누르면 바로 적용)", "Presets (click to apply)"), -1, 0, 0, 10, 8, 136, 9);
+            string[] presets = L(PresetKo, PresetEn);
+            for (int i = 0; i < 3; i++) t.Add(0x80, presets[i], IDC_PRESET + i, Push, 0, (short)(10 + i * 85), 22, 80, 16);
+            t.Add(0x82, Lang.T("언어", "Language"), -1, Right, 0, 148, 8, 48, 9);
+            t.Add(0x85, "", IDC_LANG, List, 0, 200, 6, 60, 100);
             t.Add(0x82, "", -1, Line, 0, 10, 43, 250, 1);
 
             // 글자
-            t.Add(0x82, "글꼴", -1, 0, 0, 10, 52, 50, 9);
+            t.Add(0x82, Lang.T("글꼴", "Font"), -1, 0, 0, 10, 52, 50, 9);
             t.Add(0x85, "", IDC_FONT, SortedList, 0, 62, 50, 198, 160);
-            t.Add(0x82, "글자 크기", -1, 0, 0, 10, 71, 50, 9);
+            t.Add(0x82, Lang.T("글자 크기", "Size"), -1, 0, 0, 10, 71, 50, 9);
             t.Add(0x81, "", IDC_SIZE, NumEdit, Edge, 62, 69, 40, 13);
             t.Add("msctls_updown32", "", IDC_SPIN, Spin, 0, 0, 0, 10, 13);
             t.Add(0x82, "pt", -1, 0, 0, 105, 71, 14, 9);
-            t.Add(0x80, "굵게", IDC_BOLD, Check, 0, 128, 70, 60, 11);
-            t.Add(0x82, "앞 글자", -1, 0, 0, 10, 90, 50, 9);
+            t.Add(0x80, Lang.T("굵게", "Bold"), IDC_BOLD, Check, 0, 128, 70, 60, 11);
+            t.Add(0x82, Lang.T("앞 글자", "Prefix"), -1, 0, 0, 10, 90, 50, 9);
             t.Add(0x81, "", IDC_LABEL, TextEdit, Edge, 62, 88, 56, 13);
-            t.Add(0x82, "비우면 숫자만 표시 (예: 77%)", IDC_HINT3, 0, 0, 124, 90, 136, 9);
+            t.Add(0x82, Lang.T("비우면 숫자만 표시 (예: 77%)", "Leave empty for number only (e.g. 77%)"), IDC_HINT3, 0, 0, 124, 90, 136, 9);
             // 위치
-            t.Add(0x82, "위치", -1, 0, 0, 10, 109, 50, 9);
+            t.Add(0x82, Lang.T("위치", "Position"), -1, 0, 0, 10, 109, 50, 9);
             t.Add(0x85, "", IDC_POS, List, 0, 62, 107, 80, 100);
-            t.Add(0x82, "가로", -1, 0, 0, 147, 109, 16, 9);
+            t.Add(0x82, Lang.T("가로", "X"), -1, Right, 0, 145, 109, 17, 9);
             t.Add(0x81, "", IDC_OFFX, TextEdit, Edge, 164, 107, 34, 13);
             t.Add("msctls_updown32", "", IDC_OFFXSPIN, Spin, 0, 0, 0, 10, 13);
-            t.Add(0x82, "세로", -1, 0, 0, 205, 109, 16, 9);
+            t.Add(0x82, Lang.T("세로", "Y"), -1, Right, 0, 203, 109, 17, 9);
             t.Add(0x81, "", IDC_OFFY, TextEdit, Edge, 222, 107, 34, 13);
             t.Add("msctls_updown32", "", IDC_OFFYSPIN, Spin, 0, 0, 0, 10, 13);
-            t.Add(0x82, "모니터", -1, 0, 0, 10, 128, 50, 9);
+            t.Add(0x82, Lang.T("모니터", "Monitor"), -1, 0, 0, 10, 128, 50, 9);
             t.Add(0x85, "", IDC_MONITOR, List, 0, 62, 126, 198, 140);
             t.Add(0x82, "", -1, Line, 0, 10, 145, 250, 1);
 
             // 색
-            t.Add(0x82, "색상 방식", -1, 0, 0, 10, 154, 50, 9);
+            t.Add(0x82, Lang.T("색상 방식", "Color mode"), -1, 0, 0, 10, 154, 50, 9);
             t.Add(0x85, "", IDC_LEVELS, List, 0, 62, 152, 130, 100);
-            t.Add(0x82, "기본 색", -1, 0, 0, 10, 173, 50, 9);
+            t.Add(0x82, Lang.T("기본 색", "Base color"), -1, 0, 0, 10, 173, 50, 9);
             t.Add(0x80, "", IDC_BASECHIP, Chip, 0, 62, 170, 32, 15);
             t.Add(0x85, "", IDC_BASEMODE, List, 0, 99, 171, 100, 100);
-            t.Add(0x82, "주의", IDC_WARNLBL, 0, 0, 10, 192, 50, 9);
-            t.Add(0x85, "", IDC_WARNAT, EditCombo, 0, 62, 190, 96, 120);
-            t.Add(0x82, "이상", IDC_WARNUNIT, 0, 0, 161, 192, 18, 9);
+            t.Add(0x82, Lang.T("주의", "Warning"), IDC_WARNLBL, 0, 0, 10, 192, 50, 9);
+            t.Add(0x85, "", IDC_WARNAT, EditCombo, 0, 62, 190, 80, 120);
+            t.Add(0x82, Lang.T("이상", "or more"), IDC_WARNUNIT, 0, 0, 145, 192, 34, 9);
             t.Add(0x80, "", IDC_WARNCHIP, Chip, 0, 181, 189, 32, 15);
-            t.Add(0x80, "자동", IDC_WARNAUTO, Check, 0, 218, 191, 42, 11);
-            t.Add(0x82, "위험", IDC_DANGERLBL, 0, 0, 10, 211, 50, 9);
-            t.Add(0x85, "", IDC_DANGERAT, EditCombo, 0, 62, 209, 96, 120);
-            t.Add(0x82, "이상", IDC_DANGERUNIT, 0, 0, 161, 211, 18, 9);
+            t.Add(0x80, Lang.T("자동", "Auto"), IDC_WARNAUTO, Check, 0, 218, 191, 42, 11);
+            t.Add(0x82, Lang.T("위험", "Danger"), IDC_DANGERLBL, 0, 0, 10, 211, 50, 9);
+            t.Add(0x85, "", IDC_DANGERAT, EditCombo, 0, 62, 209, 80, 120);
+            t.Add(0x82, Lang.T("이상", "or more"), IDC_DANGERUNIT, 0, 0, 145, 211, 34, 9);
             t.Add(0x80, "", IDC_DANGERCHIP, Chip, 0, 181, 208, 32, 15);
-            t.Add(0x80, "자동", IDC_DANGERAUTO, Check, 0, 218, 210, 42, 11);
-            t.Add(0x80, "기준을 넘었을 때만 표시 (평소에는 숨김)", IDC_ALERTONLY, Check, 0, 10, 227, 250, 11);
-            t.Add(0x82, "추천 기준: 80% 이상은 높음(주의), 90% 이상은 과다 사용(위험)", IDC_HINT1, 0, 0, 10, 241, 250, 9);
+            t.Add(0x80, Lang.T("자동", "Auto"), IDC_DANGERAUTO, Check, 0, 218, 210, 42, 11);
+            t.Add(0x80, Lang.T("기준을 넘었을 때만 표시 (평소에는 숨김)", "Show only above the threshold (hidden otherwise)"),
+                IDC_ALERTONLY, Check, 0, 10, 227, 250, 11);
+            t.Add(0x82, Lang.T("추천 기준: 80% 이상은 높음(주의), 90% 이상은 과다 사용(위험)", "Recommended: 80%+ is high (warning), 90%+ is very high (danger)"),
+                IDC_HINT1, 0, 0, 10, 241, 250, 9);
             t.Add(0x82, "", -1, Line, 0, 10, 256, 250, 1);
 
             // 메모리 정리 · 실행
-            t.Add(0x80, "우클릭 메뉴에 '메모리 정리' 넣기", IDC_CLEANMENU, Check, 0, 10, 263, 250, 11);
-            t.Add(0x80, "위험 기준을 넘으면 자동으로 메모리 정리 (30분에 한 번까지)", IDC_AUTOCLEAN, Check, 0, 10, 277, 250, 11);
-            t.Add(0x80, "Windows 시작 시 자동 실행", IDC_STARTUP, Check, 0, 10, 291, 250, 11);
-            t.Add(0x82, "창을 닫아도 작업 표시줄 표시는 계속됩니다.", IDC_HINT2, 0, 0, 10, 306, 250, 9);
-            t.Add(0x80, "프로그램 종료", IDC_EXIT, Push, 0, 10, 323, 64, 15);
-            t.Add(0x80, "저장", IDOK, 0x00010001 /*BS_DEFPUSHBUTTON|WS_TABSTOP*/, 0, 156, 323, 50, 15);
-            t.Add(0x80, "취소", IDCANCEL, Push, 0, 210, 323, 50, 15);
+            t.Add(0x80, Lang.T("우클릭 메뉴에 '메모리 정리' 넣기", "Add 'Free up memory' to the right-click menu"), IDC_CLEANMENU, Check, 0, 10, 263, 250, 11);
+            t.Add(0x80, Lang.T("위험 기준을 넘으면 자동으로 메모리 정리 (30분에 한 번까지)", "Automatically free up memory above the danger level"),
+                IDC_AUTOCLEAN, Check, 0, 10, 277, 250, 11);
+            t.Add(0x80, Lang.T("Windows 시작 시 자동 실행", "Start with Windows"), IDC_STARTUP, Check, 0, 10, 291, 250, 11);
+            t.Add(0x82, Lang.T("창을 닫아도 작업 표시줄 표시는 계속됩니다.", "Closing this window keeps the taskbar display running."), IDC_HINT2, 0, 0, 10, 306, 250, 9);
+            t.Add(0x80, Lang.T("프로그램 종료", "Exit program"), IDC_EXIT, Push, 0, 10, 323, 64, 15);
+            t.Add(0x80, Lang.T("저장", "Save"), IDOK, 0x00010001 /*BS_DEFPUSHBUTTON|WS_TABSTOP*/, 0, 156, 323, 50, 15);
+            t.Add(0x80, Lang.T("취소", "Cancel"), IDCANCEL, Push, 0, 210, 323, 50, 15);
             return t.CreateModeless(App.Instance, proc);
+        }
+
+        // 언어를 바꾸면 같은 자리에 새 언어로 창을 다시 만든다. 고치던 값은 App.Cur 에 그대로 있으므로 이어서 보인다
+        public static IntPtr Rebuild(IntPtr old)
+        {
+            N.RECT r;
+            N.GetWindowRect(old, out r);
+            pendingStartup = IsChecked(old, IDC_STARTUP) ? 1 : 0;
+            IntPtr dlg = Create();
+            pendingStartup = -1;
+            if (dlg == IntPtr.Zero) return IntPtr.Zero;
+            N.SetWindowPos(dlg, IntPtr.Zero, r.Left, r.Top, 0, 0, 0x0001 /*SWP_NOSIZE*/ | 0x0004 /*SWP_NOZORDER*/ | 0x0010 /*SWP_NOACTIVATE*/);
+            N.ShowWindow(dlg, 5 /*SW_SHOW*/);
+            N.SetForegroundWindow(dlg);
+            N.SendMessage(dlg, 0x0028 /*WM_NEXTDLGCTL*/, N.GetDlgItem(dlg, IDC_LANG), (IntPtr)1);   // 언어 목록에 포커스
+            rebuilding = true;
+            N.DestroyWindow(old);
+            rebuilding = false;
+            return dlg;
         }
 
         static IntPtr DlgProc(IntPtr h, uint m, IntPtr w, IntPtr l)
@@ -1331,7 +1412,7 @@ namespace RamMonitor
                         IntPtr bmp = N.SendDlgItemMessage(h, id, BM_GETIMAGE, IntPtr.Zero, IntPtr.Zero);
                         if (bmp != IntPtr.Zero) N.DeleteObject(bmp);
                     }
-                    App.OnSettingsClosed();
+                    if (!rebuilding) App.OnSettingsClosed();   // 언어 변경으로 다시 만드는 중이면 창은 계속 열려 있는 것
                     break;
             }
             return IntPtr.Zero;
@@ -1346,17 +1427,19 @@ namespace RamMonitor
 
             IntPtr fc = N.GetDlgItem(h, IDC_FONT);
             foreach (string f in GetFontNames()) N.SendMessage(fc, CB_ADDSTRING, IntPtr.Zero, f);
-            Fill(h, IDC_POS, PosItems);
+            Fill(h, IDC_LANG, new[] { Lang.T("자동", "Auto"), "한국어", "English" });   // 순서 = Lang.Auto, Korean, English
+            Fill(h, IDC_POS, L(PosKo, PosEn));
             FillMonitors(h);
-            Fill(h, IDC_LEVELS, LevelItems);
-            Fill(h, IDC_BASEMODE, BaseItems);
+            Fill(h, IDC_LEVELS, L(LevelKo, LevelEn));
+            Fill(h, IDC_BASEMODE, L(BaseKo, BaseEn));
             Fill(h, IDC_WARNAT, PctItems);
             Fill(h, IDC_DANGERAT, PctItems);
             N.SendDlgItemMessage(h, IDC_SPIN, UDM_SETRANGE32, (IntPtr)Settings.MinSize, (IntPtr)Settings.MaxSize);
             N.SendDlgItemMessage(h, IDC_OFFXSPIN, UDM_SETRANGE32, (IntPtr)(-Settings.MaxOffsetX), (IntPtr)Settings.MaxOffsetX);
             N.SendDlgItemMessage(h, IDC_OFFYSPIN, UDM_SETRANGE32, (IntPtr)(-Settings.MaxOffsetY), (IntPtr)Settings.MaxOffsetY);
             N.SendDlgItemMessage(h, IDC_LABEL, EM_LIMITTEXT, (IntPtr)Settings.MaxLabel, IntPtr.Zero);
-            N.CheckDlgButton(h, IDC_STARTUP, Startup.IsEnabled() ? 1u : 0u);
+            bool startup = pendingStartup >= 0 ? pendingStartup == 1 : Startup.IsEnabled();
+            N.CheckDlgButton(h, IDC_STARTUP, startup ? 1u : 0u);
             CreateTips(h);
             LoadControls(h);
             loading = false;
@@ -1370,9 +1453,9 @@ namespace RamMonitor
             IntPtr cb = N.GetDlgItem(h, IDC_MONITOR);
             N.SendMessage(cb, CB_RESETCONTENT, IntPtr.Zero, IntPtr.Zero);
             monitorValues.Clear();
-            N.SendMessage(cb, CB_ADDSTRING, IntPtr.Zero, "주 모니터");
+            N.SendMessage(cb, CB_ADDSTRING, IntPtr.Zero, Lang.T("주 모니터", "Main monitor"));
             monitorValues.Add(Settings.MonMain);
-            N.SendMessage(cb, CB_ADDSTRING, IntPtr.Zero, "모든 모니터");
+            N.SendMessage(cb, CB_ADDSTRING, IntPtr.Zero, Lang.T("모든 모니터", "All monitors"));
             monitorValues.Add(Settings.MonAll);
             List<Displays.Info> mons = Displays.Refresh();
             for (int k = 0; k < mons.Count && k < Settings.MaxMonitors; k++)
@@ -1384,7 +1467,8 @@ namespace RamMonitor
             int want = App.Cur.Monitor;
             if (want >= Settings.MonFirst && !monitorValues.Contains(want))
             {
-                N.SendMessage(cb, CB_ADDSTRING, IntPtr.Zero, "모니터 " + (want - Settings.MonFirst + 1) + " (왼쪽부터) · 지금 연결 안 됨 → 주 모니터에 표시");
+                N.SendMessage(cb, CB_ADDSTRING, IntPtr.Zero, Lang.T("모니터 ", "Monitor ") + (want - Settings.MonFirst + 1)
+                    + Lang.T(" (왼쪽부터) · 지금 연결 안 됨 → 주 모니터에 표시", " (from left) · not connected → shown on main"));
                 monitorValues.Add(want);
             }
         }
@@ -1430,6 +1514,7 @@ namespace RamMonitor
             N.CheckDlgButton(h, IDC_ALERTONLY, App.Cur.AlertOnly ? 1u : 0u);
             N.CheckDlgButton(h, IDC_CLEANMENU, App.Cur.CleanMenu ? 1u : 0u);
             N.CheckDlgButton(h, IDC_AUTOCLEAN, App.Cur.AutoClean ? 1u : 0u);
+            N.SendDlgItemMessage(h, IDC_LANG, CB_SETCURSEL, (IntPtr)App.Cur.Language, IntPtr.Zero);
             UpdateEnables(h);
             loading = was;
         }
@@ -1594,6 +1679,20 @@ namespace RamMonitor
                     App.Cur.AlertOnly = IsChecked(h, IDC_ALERTONLY);
                     App.Preview();   // 설정 창이 열려 있는 동안은 흐리게 보인다
                     break;
+                case IDC_LANG:
+                    if (code == 1)
+                    {
+                        int i = Sel(h, IDC_LANG);
+                        if (i >= Lang.Auto && i <= Lang.English && i != App.Cur.Language)
+                        {
+                            bool wasKo = Lang.Ko;
+                            App.Cur.Language = i;
+                            Lang.Set(i);
+                            App.OnLanguageChanged();
+                            if (Lang.Ko != wasKo) App.RequestRelang();   // 보이는 언어가 바뀔 때만 창을 다시 만든다
+                        }
+                    }
+                    break;
                 case IDC_CLEANMENU: App.Cur.CleanMenu = IsChecked(h, IDC_CLEANMENU); break;
                 case IDC_AUTOCLEAN: App.Cur.AutoClean = IsChecked(h, IDC_AUTOCLEAN); break;
                 case IDOK: Close(h, true); break;
@@ -1645,7 +1744,9 @@ namespace RamMonitor
             }
             else
             {
-                App.Cur = App.Saved.Clone();   // 미리보기 되돌리기
+                App.Cur = App.Saved.Clone();   // 미리보기 되돌리기 (언어 포함)
+                Lang.Set(App.Saved.Language);
+                App.OnLanguageChanged();
             }
             App.EndPreview();
             N.DestroyWindow(h);
@@ -1736,15 +1837,24 @@ namespace RamMonitor
                 unchecked((int)0x80000003) /*WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX*/, CW, CW, CW, CW, h, IntPtr.Zero, App.Instance, IntPtr.Zero);
             if (tip == IntPtr.Zero) return;
             N.SendMessage(tip, 0x0418 /*TTM_SETMAXTIPWIDTH*/, IntPtr.Zero, (IntPtr)500);
-            for (int i = 0; i < PresetTips.Length; i++) AddTip(tip, h, IDC_PRESET + i, PresetTips[i]);
-            AddTip(tip, h, IDC_LABEL, "작업 표시줄에서 숫자 앞에 붙는 글자입니다. 예: RAM, 메모리, MEM");
-            AddTip(tip, h, IDC_POS, "왼쪽 끝에 날씨(위젯)가 있으면 '가로' 값을 늘려 옆으로 옮기세요.");
-            AddTip(tip, h, IDC_MONITOR, "보조 모니터에 표시하려면 Windows 설정 > 개인 설정 > 작업 표시줄 > 작업 표시줄 동작에서 '모든 디스플레이에 작업 표시줄 표시'를 켜야 합니다. 고른 모니터가 연결돼 있지 않거나 작업 표시줄이 없으면 주 모니터에 표시합니다.");
-            AddTip(tip, h, IDC_OFFX, "+는 오른쪽, -는 왼쪽으로 옮깁니다 (픽셀)");
-            AddTip(tip, h, IDC_OFFY, "+는 아래, -는 위로 옮깁니다 (픽셀)");
-            AddTip(tip, h, IDC_ALERTONLY, "2단계는 위험 기준부터, 3단계는 주의 기준부터 나타납니다. 숨겨져 있을 때는 시작 메뉴에서 RAM Monitor를 실행하면 설정 창이 열립니다.");
-            AddTip(tip, h, IDC_CLEANMENU, "작업 표시줄 글자를 우클릭하면 '메모리 정리'가 나옵니다. 지금 쓰지 않는 프로그램의 메모리를 비워 사용률을 낮춥니다. 그 프로그램을 다시 쓰면 메모리도 다시 올라가므로 효과는 잠깐입니다.");
-            AddTip(tip, h, IDC_AUTOCLEAN, "사용량이 위험 기준을 10초 넘게 넘으면 자동으로 정리합니다. 지금 쓰고 있는 프로그램은 건드리지 않고, 한 번 정리하면 30분 동안은 다시 하지 않습니다.");
+            string[] presetTips = L(PresetTipKo, PresetTipEn);
+            for (int i = 0; i < presetTips.Length; i++) AddTip(tip, h, IDC_PRESET + i, presetTips[i]);
+            AddTip(tip, h, IDC_LANG, Lang.T("자동은 Windows 표시 언어를 따릅니다 (한국어가 아니면 English).",
+                "Auto follows your Windows display language (English unless it's Korean)."));
+            AddTip(tip, h, IDC_LABEL, Lang.T("작업 표시줄에서 숫자 앞에 붙는 글자입니다. 예: RAM, 메모리, MEM",
+                "Text shown before the number on the taskbar, e.g. RAM, MEM, Memory"));
+            AddTip(tip, h, IDC_POS, Lang.T("왼쪽 끝에 날씨(위젯)가 있으면 '가로' 값을 늘려 옆으로 옮기세요.",
+                "If the weather widget is at the far left, increase X to move past it."));
+            AddTip(tip, h, IDC_MONITOR, Lang.T("보조 모니터에 표시하려면 Windows 설정 > 개인 설정 > 작업 표시줄 > 작업 표시줄 동작에서 '모든 디스플레이에 작업 표시줄 표시'를 켜야 합니다. 고른 모니터가 연결돼 있지 않거나 작업 표시줄이 없으면 주 모니터에 표시합니다.",
+                "To show it on other monitors, turn on 'Show my taskbar on all displays' in Windows Settings > Personalization > Taskbar > Taskbar behaviors. If the chosen monitor isn't connected or has no taskbar, it shows on the main monitor."));
+            AddTip(tip, h, IDC_OFFX, Lang.T("+는 오른쪽, -는 왼쪽으로 옮깁니다 (픽셀)", "+ moves right, - moves left (pixels)"));
+            AddTip(tip, h, IDC_OFFY, Lang.T("+는 아래, -는 위로 옮깁니다 (픽셀)", "+ moves down, - moves up (pixels)"));
+            AddTip(tip, h, IDC_ALERTONLY, Lang.T("2단계는 위험 기준부터, 3단계는 주의 기준부터 나타납니다. 숨겨져 있을 때는 시작 메뉴에서 RAM Monitor를 실행하면 설정 창이 열립니다.",
+                "With 2 levels it appears from the danger level, with 3 levels from the warning level. While it's hidden, run RAM Monitor from the Start menu to open Settings."));
+            AddTip(tip, h, IDC_CLEANMENU, Lang.T("작업 표시줄 글자를 우클릭하면 '메모리 정리'가 나옵니다. 지금 쓰지 않는 프로그램의 메모리를 비워 사용률을 낮춥니다. 그 프로그램을 다시 쓰면 메모리도 다시 올라가므로 효과는 잠깐입니다.",
+                "Right-click the taskbar text to find 'Free up memory'. It empties memory held by programs you aren't using to lower usage. The effect is temporary, since memory goes back up when those programs are used again."));
+            AddTip(tip, h, IDC_AUTOCLEAN, Lang.T("사용량이 위험 기준을 10초 넘게 넘으면 자동으로 정리합니다. 지금 쓰고 있는 프로그램은 건드리지 않고, 한 번 정리하면 30분 동안은 다시 하지 않습니다.",
+                "Frees up memory when usage stays above the danger level for more than 10 seconds. It leaves the program you're using alone and won't run again for 30 minutes."));
         }
 
         static void AddTip(IntPtr tip, IntPtr h, int id, string text)
